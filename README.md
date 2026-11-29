@@ -93,8 +93,9 @@ Emacs uses on Windows) if yours is elsewhere.
 Guix System, with Syncthing carrying the Org files to your other devices:
 
 1. **Momomacs.** The server installs Momomacs from the branch named in
-   `deploy/guix-service.scm` (`emcp` until that branch is merged, because
-   main's Guix manifest lists `emacs-which-key`, which current Guix lacks).
+   `deploy/guix-service.scm`: `emcp` until that branch is merged, because
+   main's Guix manifest lists `emacs-which-key` (gone from current Guix) and
+   main's settings.el stops a headless `emacs-no-x` init at `scroll-bar-mode`.
 2. **DNS.** Point `emacs.thewilley.family` at the server.
 3. **Secrets.** Create `/docker/emacs-mcp/emacs-mcp.env` (root, mode 600)
    from `deploy/emacs-mcp.env.example`, with a hash from

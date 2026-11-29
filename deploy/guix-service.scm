@@ -28,10 +28,11 @@
                                    (string-contains file "/dist")
                                    (string-contains file "/.git"))))))
 
-;; Momomacs branch the server installs on its first start.  Momomacs' Guix
-;; manifest on main still lists emacs-which-key, which current Guix no
-;; longer has; until the "emcp" branch (which drops it) is merged, use
-;; "emcp" here.
+;; Momomacs branch the server installs on its first start.  Two fixes it
+;; needs are on the "emcp" branch, not yet on main: main's Guix manifest
+;; lists emacs-which-key, which current Guix no longer has (so the profile
+;; can't be built), and settings.el calls scroll-bar-mode, which emacs-no-x
+;; lacks (so init stops halfway).  Switch to "main" once that branch is merged.
 (define %emcp-momomacs-branch "emcp")
 
 (define %emcp-home "/var/lib/emacs-mcp")
