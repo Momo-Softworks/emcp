@@ -1,0 +1,6 @@
+*.elc
+*-autoloads.el
+/bridge/node_modules/
+/bridge/dist/
+/bridge/data/
+.env

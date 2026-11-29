@@ -1,0 +1,17 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    # The emacs-mcp user, which owns the Emacs socket directory.
+    user: "1002:1002"
+    env_file: ${EMCP_ENV_FILE:-/docker/emacs-mcp/emacs-mcp.env}
+    ports:
+      - "127.0.0.1:8111:8111"
+    volumes:
+      - ${EMCP_SOCKET_DIR:-/var/lib/emacs-mcp/run}:/run/emacs
+      - ${EMCP_DATA_DIR:-/docker/emacs-mcp/data}:/data
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
