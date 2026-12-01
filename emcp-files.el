@@ -89,8 +89,10 @@ Directories such as .git, .stversions and package caches are skipped."
 
 (defun emcp-files--rg (pattern dirs regexp glob limit)
   "Search DIRS for PATTERN with ripgrep; return (TRUNCATED . MATCHES)."
+  ;; --with-filename: given a single file, ripgrep otherwise leaves the
+  ;; name out, and every match would fail to parse below.
   (let ((args (append (list "--line-number" "--no-heading" "--color=never"
-                            "--max-columns=400" "--smart-case" "--null")
+                            "--with-filename" "--max-columns=400" "--smart-case" "--null")
                       (unless regexp (list "--fixed-strings"))
                       (when glob (list "--glob" glob))
                       (mapcan (lambda (d) (list "--glob" (format "!%s/" d)))
@@ -123,7 +125,10 @@ Directories such as .git, .stversions and package caches are skipped."
         matches (n 0) truncated)
     (catch 'done
       (dolist (dir dirs)
-        (dolist (file (emcp-files-under dir (if glob (wildcard-to-regexp glob) "")))
+        ;; As with ripgrep, a file named directly is searched whatever GLOB says.
+        (dolist (file (if (file-directory-p dir)
+                          (emcp-files-under dir (if glob (wildcard-to-regexp glob) ""))
+                        (list dir)))
           (when (and (file-regular-p file) (< (or (file-attribute-size (file-attributes file)) 0) 5000000))
             (with-temp-buffer
               (insert-file-contents file)

@@ -288,11 +288,22 @@ before its first child."
   (insert text)
   (unless (string-suffix-p "\n" text) (insert "\n")))
 
+(defun emcp-org--check-text (&rest texts)
+  "Signal an error if one of TEXTS has a line Org would read as a heading.
+Tools call this before changing anything."
+  (dolist (text texts)
+    (when (and (stringp text) (string-match "^\\*+ .*" text))
+      (emcp-error "Body text can't contain the line \"%s\": lines starting with \
+stars and a space become headings. Nothing was changed. Indent the line or use \
+\"-\" for a list; to add sub-headings, use org_add_entry"
+                  (match-string 0 text)))))
+
 (defun emcp-org-apply (&rest fields)
   "Apply FIELDS (a plist) to the entry at point; return notes for the client.
 Keys: :title :todo :priority :tags :add-tags :remove-tags :scheduled
 :deadline :properties (alist) :body :append-body.
 Point ends at the entry's heading."
+  (emcp-org--check-text (plist-get fields :body) (plist-get fields :append-body))
   (org-back-to-heading t)
   (let ((start (point-marker)))
     (unwind-protect
@@ -629,7 +640,7 @@ TODO keyword is used unless todo is given.  Templates:\n"
           (emcp-org--templates-doc))
   :params ((template :doc "Template key from the list. Default \"t\" if it exists.")
            (title :required t :doc "Heading text (or the text of a list item).")
-           (body :doc "Text under the heading.")
+           (body :doc "Text under the heading. No lines starting with \"* \".")
            (todo :doc "TODO keyword, or \"none\".")
            (priority :doc "A, B, C... or \"none\".")
            (tags :type (array string))
@@ -637,6 +648,8 @@ TODO keyword is used unless todo is given.  Templates:\n"
            (deadline :doc "Any Org date."))
   (emcp-org--ensure)
   (require 'org-capture)
+  ;; The capture saves the entry before the body is added, so check first.
+  (emcp-org--check-text body)
   (let* ((key (or template
                   (and (assoc "t" (emcp-org--capture-templates)) "t")
                   (emcp-error "Say which template to use:\n%s" (emcp-org--templates-doc))))
@@ -703,9 +716,10 @@ first child) or at the top level of a file.  A missing .org file is created."
            (scheduled :doc "Any Org date.")
            (deadline :doc "Any Org date.")
            (properties :type object :doc "Property drawer entries, e.g. {\"EFFORT\": \"1:00\"}.")
-           (body :doc "Text under the heading.")
+           (body :doc "Text under the heading. No lines starting with \"* \".")
            (position :enum ("last" "first") :default "last"))
   (emcp-org--ensure)
+  (emcp-org--check-text body)
   (let* ((f (emcp-resolve file))
          (_ (unless (or (file-exists-p f) (string-suffix-p ".org" f))
               (emcp-error "%s doesn't exist" file)))
@@ -752,8 +766,10 @@ date and logging works.  TODO keywords: %s." (emcp-org--todo-keywords-doc))
            (scheduled :doc "Any Org date (\"2026-12-01\", \"tue 9:00\", \"2026-12-01 +1w\"), or \"none\".")
            (deadline :doc "Any Org date, or \"none\".")
            (properties :type object :doc "Property drawer entries to set; null or \"\" deletes one.")
-           (body :doc "Replace the entry's own text (not its sub-headings).")
-           (append-body :doc "Add text at the end of the entry's own text."))
+           (body :doc "Replace the entry's own text (not its sub-headings). No lines \
+starting with \"* \". To tick a checkbox, use org_toggle_checkbox.")
+           (append-body :doc "Add text at the end of the entry's own text. No lines \
+starting with \"* \"."))
   (emcp-org--at (emcp-org-locate file olp id line)
     (let ((notes (apply #'emcp-org-apply
                         (emcp-org--fields :title title :todo todo :priority priority
@@ -762,6 +778,77 @@ date and logging works.  TODO keywords: %s." (emcp-org--todo-keywords-doc))
                                           :properties properties :body body
                                           :append-body append-body))))
       (emcp-org--entry (emcp-compact :notes (and notes (vconcat notes)))))))
+
+(defun emcp-org--checkbox-items ()
+  "The checkbox items in the entry's own text, as (POSITION LINE TEXT)."
+  (pcase-let ((`(,beg . ,end) (emcp-org--body-region))
+              (items nil))
+    (save-excursion
+      (goto-char beg)
+      (while (< (point) end)
+        (when (and (org-at-item-p) (org-at-item-checkbox-p))
+          (push (list (point) (line-number-at-pos)
+                      (string-trim (buffer-substring-no-properties (match-end 1) (pos-eol))))
+                items))
+        (forward-line 1)))
+    (nreverse items)))
+
+(defun emcp-org--find-checkbox (text line)
+  "Return the entry's checkbox item matching TEXT, as (POSITION LINE TEXT).
+An item whose whole text is TEXT wins over items that only contain it.
+LINE picks among several matches."
+  (let* ((items (emcp-org--checkbox-items))
+         (want (downcase (emcp-org--norm text)))
+         (have (lambda (item) (downcase (emcp-org--norm (nth 2 item)))))
+         (hits (or (cl-remove-if-not (lambda (i) (equal (funcall have i) want)) items)
+                   (cl-remove-if-not (lambda (i) (string-search want (funcall have i))) items)))
+         (listing (lambda (list)
+                    (mapconcat (lambda (i) (format "line %d: %s" (nth 1 i) (nth 2 i))) list "\n"))))
+    (when line
+      (setq hits (cl-remove-if-not (lambda (i) (= (nth 1 i) line)) hits)))
+    (cond ((null hits)
+           (emcp-error "No checkbox item matches \"%s\"%s. %s" text
+                       (if line (format " on line %d" line) "")
+                       (if items
+                           (concat "This entry's items:\n" (funcall listing items))
+                         "This entry's own text has no checkboxes (sub-headings are separate entries)")))
+          ((cdr hits)
+           (emcp-error "%d checkbox items match \"%s\"; add item_line to pick one:\n%s"
+                       (length hits) text (funcall listing hits)))
+          (t (car hits)))))
+
+(emcp-define-tool org_toggle_checkbox
+  "Tick or untick one checkbox item in an entry's own text, as C-c C-c does in \
+Org: parent items and [1/3] progress cookies update too."
+  :params ((:include emcp-org--ref-params)
+           (item :required t :doc "The item's text after the checkbox, or a part of it that only it has.")
+           (item-line :type integer :doc "Line of the item, when several match.")
+           (state :enum ("toggle" "on" "off") :default "toggle"))
+  (emcp-org--at (emcp-org-locate file olp id line)
+    (pcase-let* ((`(,pos ,at ,label) (emcp-org--find-checkbox item item-line))
+                 (box (lambda () (goto-char pos) (org-at-item-checkbox-p) (match-string-no-properties 1)))
+                 (before (funcall box))
+                 (done (equal before "[X]"))
+                 (change (pcase state ("on" (not done)) ("off" (not (equal before "[ ]"))) (_ t)))
+                 (after before))
+      (when change
+        ;; Roll back whatever Org changed if the box itself can't change.
+        (atomic-change-group
+          (goto-char pos)
+          ;; From [-], Org only toggles to [X]; unticking takes two steps.
+          (org-toggle-checkbox)
+          (when (and (equal state "off") (equal (funcall box) "[X]") (not done))
+            (goto-char pos)
+            (org-toggle-checkbox))
+          (setq after (funcall box))
+          (when (or (equal after before)
+                    (and (equal state "on") (not (equal after "[X]")))
+                    (and (equal state "off") (not (equal after "[ ]"))))
+            (emcp-error "Org kept \"%s\" at %s. A box with sub-items follows them, \
+so toggle the sub-items; in an ORDERED entry, earlier items come first" label before))))
+      (goto-char m)
+      (emcp-org--entry (list :item label :item_line at :checkbox after
+                             :changed (if change t :false))))))
 
 (defun emcp-org--last-heading-titled (title beg end)
   "Return the position of the last heading titled TITLE between BEG and END."

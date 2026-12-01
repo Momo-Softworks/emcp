@@ -29,7 +29,7 @@ live in elisp, so a new tool is a few lines in your config:
 | Area | Tools |
 |---|---|
 | Org, read | `org_todos`, `org_agenda`, `org_outline`, `org_get_entry`, `org_search` |
-| Org, write | `org_capture`, `org_add_entry`, `org_update_entry`, `org_refile`, `org_archive`, `org_delete_entry` |
+| Org, write | `org_capture`, `org_add_entry`, `org_update_entry`, `org_toggle_checkbox`, `org_refile`, `org_archive`, `org_delete_entry` |
 | org-roam | `roam_search`, `roam_get_node`, `roam_create_node` |
 | Files | `list_files`, `read_file`, `search_files`, `write_file`, `edit_file`, `move_file`, `delete_file` |
 | Undo, sync | `history_log`, `history_diff`, `history_restore`, `sync_status` |

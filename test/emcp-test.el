@@ -154,6 +154,85 @@
   (emcp-test-ok "write_file" :path "org/ünï.org" :content "* Café ☕ — naïve\n")
   (should (equal "* Café ☕ — naïve" (plist-get (emcp-test-ok "read_file" :path "org/ünï.org") :content))))
 
+;;;; Single-file search
+
+(emcp-deftest emcp-search-single-file
+  (let ((found (plist-get (emcp-test-ok "org_search" :query "Write report" :file "org/GTD/tasks.org") :entries)))
+    (should (equal '("Write report") (emcp-test-titles found))))
+  (let ((hits (plist-get (emcp-test-ok "search_files" :pattern "Learn the" :path "org/GTD/someday.org") :matches)))
+    (should (equal '("org/GTD/someday.org") (mapcar (lambda (h) (plist-get h :path)) hits)))))
+
+(emcp-deftest emcp-search-single-file-without-ripgrep
+  (let ((find (symbol-function 'executable-find)))
+    (cl-letf (((symbol-function 'executable-find)
+               (lambda (name &rest args) (unless (equal name "rg") (apply find name args)))))
+      (let ((found (plist-get (emcp-test-ok "org_search" :query "Write report" :file "org/GTD/tasks.org") :entries)))
+        (should (equal '("Write report") (emcp-test-titles found)))))))
+
+;;;; Checkboxes
+
+(defconst emcp-test-checklist
+  (concat "* TODO Errands [0/3]\n"
+          "- [ ] Buy stamps\n"
+          "- [ ] Mail the forms :: before Friday\n"
+          "- [ ] Mail the parcel\n"
+          "  - [ ] Tape it\n"
+          "#+begin_example\n- [ ] Buy stamps\n#+end_example\n"
+          "** Later\n- [ ] Buy stamps\n"))
+
+(defun emcp-test-tick (item &rest args)
+  "Arguments for toggling ITEM in the test checklist, plus ARGS."
+  (append (list "org_toggle_checkbox" :file "org/list.org" :olp ["Errands"] :item item) args))
+
+(emcp-deftest emcp-checkbox-toggle
+  (emcp-test-write "Org/list.org" emcp-test-checklist)
+  (let ((r (apply #'emcp-test-ok (emcp-test-tick "buy stamps"))))
+    (should (equal "[X]" (plist-get r :checkbox)))
+    (should (eq t (plist-get r :changed)))
+    (should (equal 2 (plist-get r :item_line))))
+  (let ((text (emcp-test-read "Org/list.org")))
+    (should (string-search "* TODO Errands [1/3]\n- [X] Buy stamps\n" text))
+    ;; Only the item in the entry's own text changed.
+    (should (string-search "#+begin_example\n- [ ] Buy stamps\n" text))
+    (should (string-search "** Later\n- [ ] Buy stamps\n" text)))
+  ;; Asking for the state it already has changes nothing.
+  (let ((r (apply #'emcp-test-ok (emcp-test-tick "Buy stamps" :state "on"))))
+    (should (equal "[X]" (plist-get r :checkbox)))
+    (should-not (plist-get r :changed)))
+  (should (equal "[ ]" (plist-get (apply #'emcp-test-ok (emcp-test-tick "Buy stamps")) :checkbox)))
+  ;; A parent follows its sub-items.
+  (apply #'emcp-test-ok (emcp-test-tick "Tape it" :state "on"))
+  (should (string-search "- [X] Mail the parcel\n  - [X] Tape it\n" (emcp-test-read "Org/list.org"))))
+
+(emcp-deftest emcp-checkbox-errors
+  (emcp-test-write "Org/list.org" emcp-test-checklist)
+  (should (string-match-p "2 checkbox items match" (apply #'emcp-test-err (emcp-test-tick "Mail the"))))
+  (should (string-match-p "No checkbox item" (apply #'emcp-test-err (emcp-test-tick "Feed cat"))))
+  (should (string-match-p "sub-items" (apply #'emcp-test-err (emcp-test-tick "Mail the parcel"))))
+  ;; A failed toggle leaves nothing behind for a later call to save.
+  (emcp-test-ok "org_search" :query "stamps")
+  (should (equal emcp-test-checklist (emcp-test-read "Org/list.org")))
+  (apply #'emcp-test-ok (emcp-test-tick "Mail the" :item_line 3 :state "on"))
+  (should (string-search "- [X] Mail the forms" (emcp-test-read "Org/list.org"))))
+
+;;;; Headings in body text
+
+(emcp-deftest emcp-body-refuses-headings
+  (let ((before (emcp-test-read "Org/GTD/tasks.org"))
+        (olp ["Tasks" "Call the bank"]))
+    (dolist (key '(:body :append_body))
+      (should (string-match-p "heading"
+                              (emcp-test-err "org_update_entry" :file "org/GTD/tasks.org" :olp olp
+                                             :title "Changed" key "Notes\n** Sneaky"))))
+    (should (string-match-p "heading" (emcp-test-err "org_add_entry" :file "org/GTD/tasks.org"
+                                                     :title "New" :body "* Sneaky")))
+    (should (string-match-p "heading" (emcp-test-err "org_capture" :title "New" :body "* Sneaky")))
+    (emcp-test-ok "org_search" :query "bank")
+    (should (equal before (emcp-test-read "Org/GTD/tasks.org"))))
+  ;; Stars that don't start a heading are fine.
+  (emcp-test-ok "org_update_entry" :file "org/GTD/tasks.org" :olp ["Tasks" "Call the bank"]
+                :body "*bold* start\n  * indented item\n2 * 3"))
+
 ;;;; Paths
 
 (emcp-deftest emcp-paths-stay-in-roots
