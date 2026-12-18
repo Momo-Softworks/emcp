@@ -49,7 +49,8 @@ the EMCP_SYNCTHING_URL environment variable."
 
 (defun emcp-sync--endpoint ()
   "Return (BASE-URL . API-KEY) for the local Syncthing, or nil.
-BASE-URL is unix:///SOCKET when Syncthing's GUI listens on a Unix socket."
+BASE-URL is unix:///SOCKET when Syncthing's GUI listens on a Unix socket,
+which config.xml gives as the socket's absolute file name."
   (when-let* ((file (emcp-sync--config-file)))
     (with-temp-buffer
       (insert-file-contents file)
@@ -66,6 +67,8 @@ BASE-URL is unix:///SOCKET when Syncthing's GUI listens on a Unix socket."
         (cond
          ((and emcp-sync-syncthing-url key)
           (cons (string-remove-suffix "/" emcp-sync-syncthing-url) key))
+         ((and address key (string-prefix-p "/" address))
+          (cons (concat "unix://" address) key))
          ((and address key (string-prefix-p "unix:///" address))
           (cons address key))
          ((and address key (not (string-prefix-p "unix" address)))

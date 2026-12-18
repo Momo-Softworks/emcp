@@ -584,7 +584,7 @@
          (config (emcp-test-write
                   "syncthing/config.xml"
                   (format "<configuration><gui enabled=\"true\" tls=\"false\">
-<address>unix://%s</address><apikey>k3y</apikey></gui></configuration>\n" socket)))
+<address>%s</address><apikey>k3y</apikey></gui></configuration>\n" socket)))
          (requests nil)
          (server (make-network-process
                   :name "fake-syncthing" :server t :family 'local :service socket

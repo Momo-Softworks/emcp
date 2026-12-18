@@ -70,8 +70,9 @@ entries where your capture template would.
   directory, even when a root contains it.
 - **Syncthing's API.** `sync_status` reads the GUI address and API key from
   Syncthing's config.xml (`EMCP_SYNCTHING_CONFIG`). The address may be a
-  Unix socket (`unix:///path`), so a GUI kept in a private directory needs
-  no secret API key.
+  Unix socket, given as its absolute file name (`/path/gui.sock`; Syncthing
+  2 rejects `unix://`), so a GUI kept in a private directory needs no
+  secret API key.
 - **Off by default.** `eval_elisp` (`emcp-allow-eval`) and `emacs_restart`
   (`emcp-allow-restart`). Note that a root containing your Emacs config lets
   the tools write code that runs on the next start; only add one where that's
