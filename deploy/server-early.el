@@ -12,7 +12,8 @@
 ;;   EMCP_DIR               the emcp checkout, matching the bridge
 ;;   EMCP_ROOTS             the roots, NAME=DIRECTORY:NAME=DIRECTORY
 ;;   EMCP_SEALED            paths no tool may touch, e.g. the archive
-;;   EMCP_SYNCTHING_URL     and EMCP_SYNCTHING_CONFIG, for sync_status
+;;   EMCP_SYNCTHING_CONFIG  Syncthing's config.xml, whose GUI address
+;;                          (a Unix socket works) sync_status uses
 ;; emcp reads those itself, so nothing here repeats them.
 
 ;;; Code:
@@ -41,8 +42,9 @@
    emcp-allow-restart t
    ;; eval_elisp stays off; it would get around the roots and the seal.
    emcp-allow-eval nil)
-  ;; Before EMCP_SYNCTHING_URL, Syncthing ran with this --gui-address.
-  (unless emcp-sync-syncthing-url
+  ;; A service from before EMCP_SYNCTHING_CONFIG: Syncthing kept its config
+  ;; in ~/.local/state and ran with this --gui-address.
+  (unless (or emcp-sync-syncthing-url emcp-sync-syncthing-config)
     (setq emcp-sync-syncthing-url "http://127.0.0.1:8385"))
   (emcp-mode 1))
 

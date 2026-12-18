@@ -48,7 +48,8 @@ the EMCP_SYNCTHING_URL environment variable."
                                (expand-file-name "Syncthing/config.xml" (getenv "LOCALAPPDATA")))))))
 
 (defun emcp-sync--endpoint ()
-  "Return (BASE-URL . API-KEY) for the local Syncthing, or nil."
+  "Return (BASE-URL . API-KEY) for the local Syncthing, or nil.
+BASE-URL is unix:///SOCKET when Syncthing's GUI listens on a Unix socket."
   (when-let* ((file (emcp-sync--config-file)))
     (with-temp-buffer
       (insert-file-contents file)
@@ -65,12 +66,58 @@ the EMCP_SYNCTHING_URL environment variable."
         (cond
          ((and emcp-sync-syncthing-url key)
           (cons (string-remove-suffix "/" emcp-sync-syncthing-url) key))
+         ((and address key (string-prefix-p "unix:///" address))
+          (cons address key))
          ((and address key (not (string-prefix-p "unix" address)))
           (setq address (replace-regexp-in-string "\\`0\\.0\\.0\\.0\\|\\`\\[::\\]" "127.0.0.1" address))
           (cons (concat (if tls "https://" "http://") address) key)))))))
 
+(defun emcp-sync--parse ()
+  "Parse the JSON body after the headers of the HTTP answer in this buffer."
+  (goto-char (point-min))
+  (re-search-forward "\r?\n\r?\n" nil t)
+  (json-parse-buffer :object-type 'alist :array-type 'list
+                     :null-object nil :false-object :false))
+
 (defun emcp-sync--get (endpoint path)
   "GET PATH from Syncthing at ENDPOINT; return parsed JSON (alists)."
+  (if (string-prefix-p "unix://" (car endpoint))
+      (emcp-sync--get-unix (substring (car endpoint) (length "unix://"))
+                           (cdr endpoint) path)
+    (emcp-sync--get-http endpoint path)))
+
+(defun emcp-sync--get-unix (socket key path)
+  "GET PATH with API KEY from Syncthing's GUI on the Unix SOCKET."
+  (let* ((buf (generate-new-buffer " *emcp-syncthing*" t))
+         (proc (condition-case err
+                   (make-network-process :name "emcp-syncthing" :buffer buf
+                                         :family 'local :service socket
+                                         :coding 'binary :noquery t)
+                 (file-error (kill-buffer buf)
+                             (emcp-error "Syncthing didn't answer on %s: %s"
+                                         socket (error-message-string err))))))
+    (unwind-protect
+        (let ((deadline (+ (float-time) 5)))
+          (process-send-string
+           proc (format "GET %s HTTP/1.0\r\nHost: localhost\r\nX-API-Key: %s\r\n\r\n"
+                        path key))
+          (while (and (process-live-p proc) (< (float-time) deadline))
+            (accept-process-output proc 0.1))
+          (with-current-buffer buf
+            (goto-char (point-min))
+            (unless (looking-at "HTTP/[0-9.]+ \\([0-9]+\\)")
+              (emcp-error "Syncthing didn't answer"))
+            (let ((status (string-to-number (match-string 1))))
+              (unless (= status 200)
+                (emcp-error "Syncthing answered %s for %s" status path)))
+            (set-buffer-multibyte t)
+            (decode-coding-region (point-min) (point-max) 'utf-8)
+            (emcp-sync--parse)))
+      (delete-process proc)
+      (kill-buffer buf))))
+
+(defun emcp-sync--get-http (endpoint path)
+  "GET PATH from Syncthing's GUI at ENDPOINT, an HTTP(S) URL and API key."
   (let ((url-request-extra-headers `(("X-API-Key" . ,(cdr endpoint))))
         (url-request-method "GET")
         (url-show-status nil)
@@ -83,10 +130,7 @@ the EMCP_SYNCTHING_URL environment variable."
           (with-current-buffer buf
             (unless (eq url-http-response-status 200)
               (emcp-error "Syncthing answered %s for %s" url-http-response-status path))
-            (goto-char (point-min))
-            (re-search-forward "\r?\n\r?\n" nil t)
-            (json-parse-buffer :object-type 'alist :array-type 'list
-                               :null-object nil :false-object :false))
+            (emcp-sync--parse))
         (kill-buffer buf)))))
 
 (defun emcp-sync--folder-relevant-p (path)

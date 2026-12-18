@@ -579,6 +579,40 @@
 
 ;;;; Sync, roam, config, status
 
+(emcp-deftest emcp-sync-unix-socket
+  (let* ((socket (emcp-test-file "gui.sock"))
+         (config (emcp-test-write
+                  "syncthing/config.xml"
+                  (format "<configuration><gui enabled=\"true\" tls=\"false\">
+<address>unix://%s</address><apikey>k3y</apikey></gui></configuration>\n" socket)))
+         (requests nil)
+         (server (make-network-process
+                  :name "fake-syncthing" :server t :family 'local :service socket
+                  :coding 'binary :noquery t
+                  :filter (lambda (proc text)
+                            (push text requests)
+                            (process-send-string
+                             proc (if (string-match-p "X-API-Key: k3y" text)
+                                      "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"myID\":\"ABC\",\"name\":\"caf\303\251\"}"
+                                    "HTTP/1.0 403 Forbidden\r\n\r\nno"))
+                            (delete-process proc)))))
+    (unwind-protect
+        (let ((emcp-sync-syncthing-config config)
+              (emcp-sync-syncthing-url nil))
+          (let ((ep (emcp-sync--endpoint)))
+            (should (equal (cons (concat "unix://" socket) "k3y") ep))
+            (let ((status (emcp-sync--get ep "/rest/system/status")))
+              (should (equal "ABC" (alist-get 'myID status)))
+              (should (equal "café" (alist-get 'name status))))
+            (should (string-match-p "\\`GET /rest/system/status HTTP/1.0" (car requests)))
+            (should (string-match-p "answered 403"
+                                    (cadr (should-error (emcp-sync--get (cons (car ep) "bad") "/x")
+                                                        :type 'emcp-error))))))
+      (delete-process server))
+    (should (string-match-p "didn't answer"
+                            (cadr (should-error (emcp-sync--get (cons (concat "unix://" socket) "k") "/x")
+                                                :type 'emcp-error))))))
+
 (emcp-deftest emcp-sync-conflicts
   (emcp-test-write "Org/GTD/tasks.sync-conflict-20261128-120000-ABCDEFG.org" "* Tasks\n")
   (let* ((s (emcp-test-ok "sync_status"))

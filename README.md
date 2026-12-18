@@ -68,6 +68,10 @@ entries where your capture template would.
   root files go to `~/.emacs.d/emcp/` instead of next to the file, and root
   buffers revert when their files change on disk. No tool serves that
   directory, even when a root contains it.
+- **Syncthing's API.** `sync_status` reads the GUI address and API key from
+  Syncthing's config.xml (`EMCP_SYNCTHING_CONFIG`). The address may be a
+  Unix socket (`unix:///path`), so a GUI kept in a private directory needs
+  no secret API key.
 - **Off by default.** `eval_elisp` (`emcp-allow-eval`) and `emacs_restart`
   (`emcp-allow-restart`). Note that a root containing your Emacs config lets
   the tools write code that runs on the next start; only add one where that's
