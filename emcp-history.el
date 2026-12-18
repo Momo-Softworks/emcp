@@ -116,6 +116,22 @@ repositories use config_status instead)" path))))
 (add-hook 'emcp-before-write-functions #'emcp-history--before)
 (add-hook 'emcp-after-write-functions #'emcp-history--after)
 
+(defun emcp-history--excludes (root)
+  "Git pathspecs that keep ROOT's sealed paths out of logs and diffs.
+Git's plain pathspecs let * match across directories, as
+`emcp-sealed-paths' does.  Syncthing's conflict copies of a sealed file
+are left out too; its versions are never in the history."
+  (let ((prefix (concat (car root) "/")))
+    (cl-loop for p in emcp-sealed-paths
+             for clean = (string-trim p "/+" "/+")
+             when (string-prefix-p prefix clean)
+             append (let* ((rel (substring clean (length prefix)))
+                           (ext (file-name-extension rel t)))
+                      (cons (concat ":(exclude)" rel)
+                            (unless (string-empty-p ext)
+                              (list (concat ":(exclude)" (file-name-sans-extension rel)
+                                            ".sync-conflict-*" ext))))))))
+
 (defun emcp-history--rel (root path)
   "PATH relative to ROOT, or \".\" for the root itself."
   (let ((rel (file-relative-name (emcp-resolve path) (cdr root))))
@@ -124,8 +140,9 @@ repositories use config_status instead)" path))))
 (defun emcp-history--log (root rel limit)
   "Parsed log of ROOT limited to REL, newest first, at most LIMIT entries."
   (when (file-exists-p (expand-file-name "HEAD" (emcp-history--gitdir root)))
-    (let ((res (emcp-history--git root "log" (format "-n%d" limit)
-                                  "--format=%x1e%h%x1f%cI%x1f%s" "--name-status" "--" rel)))
+    (let ((res (apply #'emcp-history--git root "log" (format "-n%d" limit)
+                      "--format=%x1e%h%x1f%cI%x1f%s" "--name-status" "--" rel
+                      (emcp-history--excludes root))))
       (when (eq 0 (car res))
         (delq nil
               (mapcar
@@ -175,9 +192,10 @@ changes made elsewhere, newest first, with the files each touched."
          (rel (if path (emcp-history--rel root path) "."))
          (out (if to-now
                   (progn (emcp-history--snapshot root "Changes from outside emcp (sync or edits elsewhere)")
-                         (emcp-history--git-ok root "diff" "--stat" "--patch" commit "--" rel))
-                (emcp-history--git-ok root "show" "--format=%h %cI %s" "--stat" "--patch"
-                                      commit "--" rel))))
+                         (apply #'emcp-history--git-ok root "diff" "--stat" "--patch"
+                                commit "--" rel (emcp-history--excludes root)))
+                (apply #'emcp-history--git-ok root "show" "--format=%h %cI %s" "--stat" "--patch"
+                       commit "--" rel (emcp-history--excludes root)))))
     (list :root (car root) :commit commit
           :diff (if (> (length out) 50000)
                     (concat (substring out 0 50000) "\n[... diff truncated; narrow it with path]")

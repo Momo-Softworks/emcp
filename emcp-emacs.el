@@ -25,8 +25,9 @@
         (unless (string-empty-p (string-trim text)) text)))))
 
 (emcp-define-tool emacs_status
-  "Describe this Emacs: version, uptime, the roots tools can use, which tool \
-sets are on, buffers with unsaved changes, and recent warnings."
+  "Describe this Emacs: version, uptime, the roots tools can use, the paths \
+sealed off from them, which tool sets are on, buffers with unsaved changes, \
+and recent warnings."
   :read-only t
   :params ((messages :type boolean :default nil :doc "Include the end of *Messages*."))
   (let ((modified (cl-loop for b in (buffer-list)
@@ -50,6 +51,7 @@ sets are on, buffers with unsaved changes, and recent warnings."
                                                   t :false)))
                      (emcp-roots)))
      :notes_roots (vconcat emcp-notes-roots)
+     :sealed (and emcp-sealed-paths (vconcat emcp-sealed-paths))
      :eval_enabled (if emcp-allow-eval t :false)
      :restart_enabled (if emcp-allow-restart t :false)
      :unsaved (and modified (vconcat modified))

@@ -33,6 +33,7 @@ live in elisp, so a new tool is a few lines in your config:
 | org-roam | `roam_search`, `roam_get_node`, `roam_create_node` |
 | Files | `list_files`, `read_file`, `search_files`, `write_file`, `edit_file`, `move_file`, `delete_file` |
 | Undo, sync | `history_log`, `history_diff`, `history_restore`, `sync_status` |
+| Sealed paths | `read_sealed`, `restore_sealed_entry`, only when `emcp-sealed-paths` is set |
 | Emacs, config | `emacs_status`, `emacs_reload`, `config_status`, `config_pull`, `config_commit`; `emacs_restart` and `eval_elisp` only when enabled |
 
 Changes go through Org's own commands, so a repeating TODO marked DONE moves
@@ -43,7 +44,18 @@ entries where your capture template would.
 
 - **Roots.** Tools only touch the directories in `emcp-roots`, addressed as
   `ROOT/RELATIVE-PATH`. `..`, absolute paths and symlinks out of a root are
-  refused.
+  refused. A service manager can set the roots with `EMCP_ROOTS`
+  (`NAME=DIR:NAME=DIR`) instead of Lisp.
+- **Sealed paths.** `emcp-sealed-paths` (or `EMCP_SEALED`, colon-separated)
+  names files and directories inside the roots that the tools leave alone,
+  such as an archive of finished tasks: they are missing from listings,
+  searches, TODOs, the agenda and history diffs, and naming one is an error.
+  Wildcards work, with `*` matching across directories
+  (`org/*.org_archive`), and Syncthing's conflict and version copies of a
+  sealed file are sealed too. `org_archive` can still file entries into one.
+  Only `read_sealed` and `restore_sealed_entry` open them, and their
+  descriptions tell clients to use them only when you ask; set them to ask
+  for approval in your client too.
 - **No prompts, no hangs.** Every prompting function errors during a call, and
   each call has a timeout (`emcp-call-timeout`), so a client can't leave Emacs
   waiting for input.
@@ -54,7 +66,8 @@ entries where your capture template would.
   emcp change and keeps later edits.
 - **Sync hygiene.** With `emcp-mode` on, lock, backup and auto-save files for
   root files go to `~/.emacs.d/emcp/` instead of next to the file, and root
-  buffers revert when their files change on disk.
+  buffers revert when their files change on disk. No tool serves that
+  directory, even when a root contains it.
 - **Off by default.** `eval_elisp` (`emcp-allow-eval`) and `emacs_restart`
   (`emcp-allow-restart`). Note that a root containing your Emacs config lets
   the tools write code that runs on the next start; only add one where that's

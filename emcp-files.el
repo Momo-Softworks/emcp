@@ -47,6 +47,7 @@ Directories such as .git, .stversions and package caches are skipped."
                         (emcp-files-under dir re)
                       (cl-remove-if
                        (lambda (f) (or (member (file-name-nondirectory f) emcp-ignored-directories)
+                                       (emcp-hidden-p f)
                                        (and pattern (file-directory-p f)
                                             (not (string-match-p re (file-name-nondirectory f))))))
                        (directory-files dir t (if pattern re directory-files-no-dot-files-regexp) t))))
@@ -107,7 +108,8 @@ Directories such as .git, .stversions and package caches are skipped."
       (goto-char (point-min))
       (while (and (not (eobp)) (not truncated))
         (let ((line (buffer-substring-no-properties (pos-bol) (pos-eol))))
-          (when (string-match "\\`\\([^\0]+\\)\0\\([0-9]+\\):\\(.*\\)\\'" line)
+          (when (and (string-match "\\`\\([^\0]+\\)\0\\([0-9]+\\):\\(.*\\)\\'" line)
+                     (not (save-match-data (emcp-hidden-p (match-string 1 line)))))
             (if (>= n limit)
                 (setq truncated t)
               (push (list :path (emcp-display-path (match-string 1 line))
@@ -270,6 +272,53 @@ when the file is in a root with history."
         (delete-file file)))
     (emcp-touch file)
     (list :deleted (emcp-display-path file))))
+
+;;;; Sealed files
+
+(defun emcp-files--sealed-files ()
+  "Every file covered by `emcp-sealed-paths', as sorted absolute names."
+  (let* ((emcp--allow-sealed t)
+         (names (delete-dups (mapcar (lambda (p) (car (split-string p "/" t)))
+                                     emcp-sealed-paths)))
+         out)
+    (dolist (r (emcp-roots))
+      (when (member (car r) names)
+        (dolist (f (emcp-files-under (cdr r) ""))
+          (when (emcp-sealed-p f) (push f out)))))
+    (sort out #'string<)))
+
+(emcp-define-tool read_sealed
+  "Open the owner's sealed files: archives of finished tasks and anything else \
+they keep out of reach of the other tools.  Use it only when the owner asks, in \
+this conversation, for something in them, and read only what that needs; never \
+to look around or to gather context.  With no path or pattern it lists the \
+sealed files; with pattern it searches them (or just path); with path alone it \
+reads that file."
+  :read-only t
+  :enabled emcp-sealed-paths
+  :params ((path :doc "ROOT/RELATIVE-PATH of a sealed file.")
+           (pattern :doc "Text to find; case-insensitive unless it has capitals.")
+           (regexp :type boolean :default nil :doc "Treat pattern as a regular expression (ripgrep syntax).")
+           (start-line :type integer :doc "With path: first line to return (default 1).")
+           (end-line :type integer :doc "With path: last line to return.")
+           (limit :type integer :default 50 :doc "Most matches to return."))
+  (let* ((emcp--allow-sealed t)
+         (file (when path (emcp-resolve path t))))
+    (when (and file (not (emcp-sealed-p file)))
+      (emcp-error "%s isn't sealed; read it with read_file" path))
+    (when (and file (file-directory-p file))
+      (emcp-error "%s is a directory; call read_sealed without path to list the sealed files" path))
+    (cond
+     (pattern
+      (let* ((files (if file (list file) (emcp-files--sealed-files)))
+             (res (if files (emcp-files-search pattern files regexp nil limit) '(nil))))
+        (list :matches (vconcat (cdr res)) :truncated (if (car res) t :false))))
+     (file
+      (funcall (emcp-tool-function "read_file")
+               `((path . ,path) (start_line . ,start-line) (end_line . ,end-line))))
+     (t
+      (list :sealed (vconcat emcp-sealed-paths)
+            :files (vconcat (mapcar #'emcp-files--entry (emcp-files--sealed-files))))))))
 
 (provide 'emcp-files)
 ;;; emcp-files.el ends here

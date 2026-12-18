@@ -64,6 +64,7 @@
                      ("config" . ,(emcp-test-file "Config")))
         emcp-history-directory (emcp-test-file "history")
         emcp-allow-eval nil
+        emcp-sealed-paths nil
         emcp-call-timeout 20
         org-directory (emcp-test-file "Org")
         org-agenda-files nil
@@ -462,6 +463,119 @@
   ;; The config root is a git repository, so it has no emcp history.
   (should (string-match-p "isn't in a root with history" (emcp-test-err "history_log" :path "config")))
   (should-not (file-exists-p (emcp-test-file "Org/.git"))))
+
+;;;; Roots from the environment and sealed paths
+
+(ert-deftest emcp-env-roots ()
+  (let ((process-environment (copy-sequence process-environment)))
+    (setenv "EMCP_ROOTS" (concat "org=/srv/notes/Org" path-separator
+                                 "bad" path-separator "=x" path-separator
+                                 "emacs=/var/lib/emacs-mcp/.emacs.d"))
+    (should (equal '(("org" . "/srv/notes/Org") ("emacs" . "/var/lib/emacs-mcp/.emacs.d"))
+                   (emcp--env-roots)))
+    (setenv "EMCP_SEALED" (concat "org/GTD/archive.org" path-separator "org/*.org_archive"))
+    (should (equal '("org/GTD/archive.org" "org/*.org_archive") (emcp--env-list "EMCP_SEALED")))
+    (setenv "EMCP_SEALED" nil)
+    (should-not (emcp--env-list "EMCP_SEALED"))))
+
+(defun emcp-test--seal ()
+  "Seal an archive and the *.org_archive files, with copies Syncthing would make."
+  (setq emcp-sealed-paths '("org/GTD/archive.org" "org/*.org_archive"))
+  (emcp-test-write "Org/GTD/archive.org"
+                   "* DONE Secret thing\n:PROPERTIES:\n:ID:       aaaa-1111\n:END:\nKept away.\n")
+  (emcp-test-write "Org/GTD/archive.sync-conflict-20261201-120000-ABCDEFG.org" "* DONE Secret copy\n")
+  (emcp-test-write "Org/.stversions/GTD/archive~20261201-120000.org" "* DONE Secret version\n")
+  (emcp-test-write "Org/old/tasks.org_archive" "* DONE Secret old task\n"))
+
+(emcp-deftest emcp-sealed-out-of-reach
+  (emcp-test--seal)
+  (dolist (path '("org/GTD/archive.org" "org/GTD/archive.sync-conflict-20261201-120000-ABCDEFG.org"
+                  "org/.stversions/GTD/archive~20261201-120000.org" "org/old/tasks.org_archive"))
+    (should (string-match-p "sealed" (emcp-test-err "read_file" :path path))))
+  (should (string-match-p "sealed" (emcp-test-err "write_file" :path "org/GTD/archive.org" :content "x")))
+  (should (string-match-p "sealed" (emcp-test-err "org_outline" :file "org/GTD/archive.org")))
+  ;; A symlink to the archive is sealed as well.
+  (make-symbolic-link (emcp-test-file "Org/GTD/archive.org") (emcp-test-file "Org/link.org"))
+  (should (string-match-p "sealed" (emcp-test-err "read_file" :path "org/link.org")))
+  (delete-file (emcp-test-file "Org/link.org"))
+  ;; Listings, searches, TODOs and IDs leave it out.
+  (let ((paths (mapcar (lambda (e) (plist-get e :path))
+                       (plist-get (emcp-test-ok "list_files" :path "org" :recursive t) :entries))))
+    (should (member "org/GTD/tasks.org" paths))
+    (should-not (cl-some (lambda (p) (string-match-p "archive\\|org_archive" p)) paths)))
+  (should-not (plist-get (emcp-test-ok "search_files" :pattern "Secret") :matches))
+  (should-not (plist-get (emcp-test-ok "org_search" :query "Secret") :entries))
+  (should-not (member "Secret thing" (emcp-test-titles
+                                     (plist-get (emcp-test-ok "org_todos" :state "any") :entries))))
+  (should (string-match-p "No entry" (emcp-test-err "org_get_entry" :id "aaaa-1111")))
+  (should (string-match-p "sealed" (emcp-test-err "org_refile" :file "org/GTD/tasks.org"
+                                                  :olp ["Tasks" "Old thing"]
+                                                  :target_file "org/GTD/archive.org")))
+  (should (equal '("org/GTD/archive.org" "org/*.org_archive")
+                 (plist-get (emcp-test-ok "emacs_status") :sealed))))
+
+(emcp-deftest emcp-sealed-tools
+  (let ((names (mapcar (lambda (tl) (plist-get tl :name)) (emcp-test-ok "tools/list"))))
+    (should-not (member "read_sealed" names))
+    (should-not (member "restore_sealed_entry" names)))
+  (emcp-test--seal)
+  (let* ((tools (emcp-test-ok "tools/list"))
+         (read (cl-find "read_sealed" tools :key (lambda (tl) (plist-get tl :name)) :test #'equal)))
+    (should read)
+    (should (eq t (plist-get (plist-get read :annotations) :readOnlyHint)))
+    (should (member "restore_sealed_entry" (mapcar (lambda (tl) (plist-get tl :name)) tools))))
+  (let ((files (mapcar (lambda (e) (plist-get e :path))
+                       (plist-get (emcp-test-ok "read_sealed") :files))))
+    (should (equal '("org/GTD/archive.org" "org/GTD/archive.sync-conflict-20261201-120000-ABCDEFG.org"
+                     "org/old/tasks.org_archive")
+                   files)))
+  (should (= 3 (length (plist-get (emcp-test-ok "read_sealed" :pattern "Secret") :matches))))
+  (should (= 1 (length (plist-get (emcp-test-ok "read_sealed" :pattern "Secret"
+                                                :path "org/GTD/archive.org")
+                                  :matches))))
+  (should (string-match-p "Kept away" (plist-get (emcp-test-ok "read_sealed" :path "org/GTD/archive.org")
+                                                 :content)))
+  (should (string-match-p "isn't sealed" (emcp-test-err "read_sealed" :path "org/GTD/tasks.org")))
+  ;; The seal is back once the call is over.
+  (should (string-match-p "sealed" (emcp-test-err "read_file" :path "org/GTD/archive.org")))
+  ;; Bring an entry back.
+  (should (string-match-p "isn't in a sealed file"
+                          (emcp-test-err "restore_sealed_entry" :file "org/GTD/tasks.org"
+                                         :olp ["Tasks" "Old thing"] :target_file "org/GTD/someday.org")))
+  (should (string-match-p "sealed too"
+                          (emcp-test-err "restore_sealed_entry" :id "aaaa-1111"
+                                         :target_file "org/old/tasks.org_archive")))
+  (emcp-test-ok "restore_sealed_entry" :id "aaaa-1111"
+                :target_file "org/GTD/tasks.org" :target_olp ["Tasks"])
+  (should-not (string-match-p "Secret thing" (emcp-test-read "Org/GTD/archive.org")))
+  (should (equal "Secret thing" (plist-get (emcp-test-ok "org_get_entry" :id "aaaa-1111") :title))))
+
+(emcp-deftest emcp-sealed-archiving-and-history
+  (emcp-test--seal)
+  (let ((org-archive-location (concat (emcp-test-file "Org/GTD/archive.org") "::")))
+    (let ((r (emcp-test-ok "org_archive" :file "org/GTD/tasks.org" :olp ["Tasks" "Old thing"])))
+      (should (equal "org/GTD/archive.org" (plist-get r :to)))))
+  (should (string-match-p "Old thing" (emcp-test-read "Org/GTD/archive.org")))
+  (should-not (string-match-p "Old thing" (emcp-test-read "Org/GTD/tasks.org")))
+  (let* ((log (plist-get (emcp-test-ok "history_log" :path "org") :snapshots))
+         (files (apply #'append (mapcar (lambda (s) (plist-get s :files)) log))))
+    (should (member "M org/GTD/tasks.org" files))
+    (should-not (cl-some (lambda (f) (string-match-p "archive" f)) files))
+    (let ((diff (plist-get (emcp-test-ok "history_diff" :commit (plist-get (car log) :commit)) :diff)))
+      (should (string-match-p "GTD/tasks.org" diff))
+      ;; The message names the files, but no part of the archive is shown.
+      (should-not (string-match-p "diff --git a/GTD/archive\\|^\\+.*Old thing\\|Secret" diff))))
+  (should (string-match-p "sealed" (emcp-test-err "history_diff" :commit "HEAD"
+                                                  :path "org/GTD/archive.org"))))
+
+(emcp-deftest emcp-state-is-private
+  (let ((user-emacs-directory (emcp-test-file "Config/")))
+    (emcp-test-write "Config/emcp/backups/!tmp!archive.org~" "* DONE Secret backup\n")
+    (should (string-match-p "emcp's own state"
+                            (emcp-test-err "read_file" :path "config/emcp/backups/!tmp!archive.org~")))
+    (should-not (cl-some (lambda (e) (string-match-p "emcp" (plist-get e :path)))
+                         (plist-get (emcp-test-ok "list_files" :path "config" :recursive t) :entries)))
+    (should-not (plist-get (emcp-test-ok "search_files" :pattern "Secret" :path "config") :matches))))
 
 ;;;; Sync, roam, config, status
 

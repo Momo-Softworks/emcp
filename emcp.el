@@ -54,12 +54,46 @@
   :group 'tools
   :prefix "emcp-")
 
-(defcustom emcp-roots nil
+(defun emcp--env-list (variable)
+  "Split environment VARIABLE at `path-separator' into its non-empty parts."
+  (when-let* ((value (getenv variable)))
+    (split-string value (regexp-quote path-separator) t "[ \t\n]+")))
+
+(defun emcp--env-roots ()
+  "Roots from EMCP_ROOTS, written NAME=DIRECTORY:NAME=DIRECTORY."
+  (cl-loop for entry in (emcp--env-list "EMCP_ROOTS")
+           for eq = (string-search "=" entry)
+           when (and eq (> eq 0) (< (1+ eq) (length entry)))
+           collect (cons (substring entry 0 eq) (substring entry (1+ eq)))))
+
+(defcustom emcp-roots (emcp--env-roots)
   "Directories the tools may read and write, as an alist (NAME . DIRECTORY).
 Tools address files as NAME/RELATIVE-PATH, for example
 \"org/GTD/tasks.org\".  Nothing outside these directories can be
-touched through emcp.  When nil, `org-directory' is used as \"org\"."
+touched through emcp.  When nil, `org-directory' is used as \"org\".
+
+The default comes from the EMCP_ROOTS environment variable, written
+NAME=DIRECTORY:NAME=DIRECTORY, so a service manager can set the roots
+without touching any Lisp."
   :type '(alist :key-type (string :tag "Name") :value-type (directory :tag "Directory")))
+
+(defcustom emcp-sealed-paths (emcp--env-list "EMCP_SEALED")
+  "Files and directories in the roots that the tools must not touch.
+Each is ROOT/RELATIVE-PATH and may contain wildcards (* matches across
+directories), e.g. \"org/GTD/archive.org\" or \"org/*.org_archive\".  A
+sealed path is left out of every listing, search, agenda and history
+diff, and naming it is an error, so its contents never reach a client
+by accident.  Only `read_sealed' and `restore_sealed_entry' open it,
+and they say they are for when the owner asks.  Syncthing's conflict
+and version copies of a sealed file are sealed too.  Archiving into a
+sealed file (`org_archive') still works.
+
+The default comes from the EMCP_SEALED environment variable, the paths
+separated by colons."
+  :type '(repeat string))
+
+(defvar emcp--allow-sealed nil
+  "Non-nil while a tool made for sealed paths runs; lifts the seal.")
 
 (defcustom emcp-notes-roots '("org" "roam")
   "Names of the roots that hold notes; Org searches and listings cover these."
@@ -158,6 +192,13 @@ does not exist."
                  (expand-file-name rel root))))
       (unless (emcp--inside-p abs root)
         (emcp-error "\"%s\" resolves outside its root (a symlink?)" path))
+      (when (emcp--state-file-p abs)
+        (emcp-error "\"%s\" is emcp's own state (backups, auto-saves, locks), \
+which tools don't serve; history_log and history_diff show past versions" path))
+      (when (and (not emcp--allow-sealed) (emcp-sealed-p abs))
+        (emcp-error "\"%s\" is sealed: the owner keeps it out of reach of every \
+tool.  Leave it alone unless the owner asks, in this conversation, to look \
+in it" path))
       (when (and must-exist (not (file-exists-p abs)))
         (emcp-error "No such file: %s" path))
       abs)))
@@ -188,12 +229,71 @@ The deepest matching root wins."
   (cl-some (lambda (part) (member part emcp-ignored-directories))
            (split-string (file-name-directory (expand-file-name file)) "/" t)))
 
+;;;; Sealed paths
+
+(defun emcp--state-file-p (file)
+  "Non-nil if FILE is in emcp's own state directory.
+That directory holds the backup, auto-save and lock files of root
+files (see `emcp--install-hygiene'), so serving it would hand out
+copies of everything, sealed files included."
+  (let ((state (file-name-as-directory
+                (expand-file-name (locate-user-emacs-file "emcp/")))))
+    (or (string-prefix-p state (file-name-as-directory (expand-file-name file)))
+        (string-prefix-p (file-name-as-directory (file-truename state))
+                         (file-name-as-directory (file-truename file))))))
+
+(defun emcp--original-name (path)
+  "PATH with the marks of Syncthing's copies removed.
+A conflict copy \"a.sync-conflict-20260101-120000-ABCDEFG.org\" and a
+version \".stversions/a~20260101-120000.org\" both become \"a.org\"."
+  (let ((case-fold-search nil))
+    (thread-last
+      path
+      (replace-regexp-in-string "\\(\\`\\|/\\)\\.stversions/" "\\1")
+      (replace-regexp-in-string
+       "\\.sync-conflict-[0-9]\\{8\\}-[0-9]\\{6\\}-[A-Z0-9]\\{7\\}" "")
+      (replace-regexp-in-string "~[0-9]\\{8\\}-[0-9]\\{6\\}" ""))))
+
+(defun emcp--sealed-match-p (path pattern)
+  "Non-nil if PATH (ROOT/RELATIVE) is PATTERN or lies under it."
+  (let ((case-fold-search nil)
+        (re (string-remove-suffix "\\'" (wildcard-to-regexp
+                                         (string-trim pattern "/+" "/+")))))
+    (string-match-p (concat re "\\(?:/.*\\)?\\'") path)))
+
+(defun emcp-sealed-p (file)
+  "Non-nil if FILE is covered by `emcp-sealed-paths'.
+FILE is checked as written and with symlinks resolved, and so are the
+names of Syncthing's copies of it."
+  (when emcp-sealed-paths
+    (let ((names (delete-dups
+                  (delq nil (list (emcp-display-path (expand-file-name file))
+                                  (emcp-display-path (file-truename file)))))))
+      (cl-some (lambda (name)
+                 (let ((orig (emcp--original-name name)))
+                   (cl-some (lambda (pattern)
+                              (or (emcp--sealed-match-p name pattern)
+                                  (emcp--sealed-match-p orig pattern)))
+                            emcp-sealed-paths)))
+               names))))
+
+(defun emcp-hidden-p (file)
+  "Non-nil if listings and searches must leave FILE out.
+Keeps the match data, so callers can test files while parsing."
+  (save-match-data
+    (or (emcp--state-file-p file)
+        (and (not emcp--allow-sealed) (emcp-sealed-p file)))))
+
 (defun emcp-files-under (dir regexp)
-  "Return files under DIR whose names match REGEXP, skipping ignored directories."
+  "Return files under DIR whose names match REGEXP.
+Ignored directories and hidden files (see `emcp-hidden-p') are left out."
   (when (file-directory-p dir)
-    (directory-files-recursively
-     dir regexp nil
-     (lambda (sub) (not (member (file-name-nondirectory sub) emcp-ignored-directories))))))
+    (cl-remove-if
+     #'emcp-hidden-p
+     (directory-files-recursively
+      dir regexp nil
+      (lambda (sub) (not (or (member (file-name-nondirectory sub) emcp-ignored-directories)
+                             (emcp-hidden-p sub))))))))
 
 (defun emcp-compact (&rest plist)
   "Return PLIST without the pairs whose value is nil."
@@ -438,6 +538,12 @@ plists are objects, other lists and vectors are arrays, nil is null."
   "Register tool NAME described by PLIST."
   (puthash name plist emcp--tools)
   name)
+
+(defun emcp-tool-function (name)
+  "Return the function behind tool NAME, which takes the parsed JSON args.
+For tools that reuse another tool's work, such as the sealed ones."
+  (or (plist-get (gethash name emcp--tools) :function)
+      (error "emcp: no tool %s" name)))
 
 (defun emcp-remove-tool (name)
   "Unregister the tool called NAME (a string)."

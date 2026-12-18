@@ -56,14 +56,16 @@
 (defun emcp-org-files ()
   "Return the Org files the TODO, agenda and capture tools cover.
 That is `org-agenda-files' when set, otherwise every Org file under the
-first of `emcp-notes-roots'.  Files outside the roots are left out."
+first of `emcp-notes-roots'.  Files outside the roots, and sealed
+files (see `emcp-sealed-paths'), are left out."
   (emcp-org--ensure)
   (let ((files (if (bound-and-true-p org-agenda-files)
                    (ignore-errors (org-agenda-files t))
                  (when-let* ((dir (emcp-root (car emcp-notes-roots))))
                    (emcp-files-under dir "\\.org\\'")))))
     (sort (cl-remove-duplicates
-           (cl-remove-if-not (lambda (f) (and (emcp-org--org-file-p f) (emcp-in-roots-p f)))
+           (cl-remove-if-not (lambda (f) (and (emcp-org--org-file-p f) (emcp-in-roots-p f)
+                                              (not (emcp-hidden-p f))))
                              (mapcar #'expand-file-name files))
            :test #'equal)
           #'string<)))
@@ -899,6 +901,31 @@ level of a file."
          (if pos
              (progn (goto-char pos) (emcp-org--entry))
            (list :moved title :to (emcp-display-path tfile))))))))
+
+(emcp-define-tool restore_sealed_entry
+  "Bring an entry back out of a sealed file (an archive of finished tasks): \
+move it, with its sub-headings, under a heading or to the top level of an \
+ordinary file.  Use it only when the owner asks, in this conversation, to bring \
+that entry back; read_sealed finds it."
+  :enabled emcp-sealed-paths
+  :params ((:include emcp-org--ref-params)
+           (target-file :doc "File to move it to. Required unless target_id is given.")
+           (target-olp :type (array string) :doc "Outline path of the new parent; omit for the top level.")
+           (target-id :doc "ID of the new parent heading."))
+  (emcp-org--ensure)
+  (let ((emcp--allow-sealed t))
+    (let ((m (emcp-org-locate file olp id line)))
+      (unless (emcp-sealed-p (buffer-file-name (marker-buffer m)))
+        (emcp-error "That entry isn't in a sealed file; move it with org_refile")))
+    (when (or (and target-file (emcp-sealed-p (emcp-resolve target-file)))
+              (and target-id
+                   (emcp-sealed-p (buffer-file-name
+                                   (marker-buffer (emcp-org-locate nil nil target-id nil))))))
+      (emcp-error "The target is sealed too; restore the entry into an ordinary file"))
+    (funcall (emcp-tool-function "org_refile")
+             `((file . ,file) (olp . ,olp) (id . ,id) (line . ,line)
+               (target_file . ,target-file) (target_olp . ,target-olp)
+               (target_id . ,target-id)))))
 
 (emcp-define-tool org_archive
   "Archive an entry the way Org does (by default into FILE.org_archive)."

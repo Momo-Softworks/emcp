@@ -70,7 +70,9 @@
                     ("/docker/emacs-mcp/data" #o700 #t))))))
 
 ;;; 3. The Emacs daemon.  First start: clone Momomacs into ~/.emacs.d (the
-;;; normal install) and write the server overlay ~/.config/momomacs/early.el.
+;;; normal install).  Every start installs the server overlay
+;;; ~/.config/momomacs/early.el and sets the roots and sealed paths through
+;;; the environment, so the system config decides them.
 ;;; Packages come from Momomacs' own manifest through `guix shell', so the
 ;;; system config never has to track its package list.  The first start
 ;;; downloads that profile and takes a while; later starts reuse it.
@@ -88,11 +90,19 @@
              (invoke #$(file-append git "/bin/git") "clone" "--quiet"
                      "--branch" #$%emcp-momomacs-branch
                      "https://github.com/Momo-Softworks/Momomacs.git" emacs.d))
-           (unless (file-exists? early)
-             (mkdir-p overlay)
-             (copy-file #$(file-append emcp-checkout "/deploy/server-early.el") early)
-             (chmod early #o644))
+           (mkdir-p overlay)
+           (when (file-exists? early) (chmod early #o644))
+           (copy-file #$(file-append emcp-checkout "/deploy/server-early.el") early)
+           (chmod early #o444)
            (setenv "EMCP_DIR" #$emcp-checkout)
+           (setenv "EMCP_ROOTS"
+                   (string-append "org=" home "/Documents/Org"
+                                  ":roam=" home "/Documents/Roam"
+                                  ":config=" overlay
+                                  ":emacs=" emacs.d))
+           ;; Finished tasks: archived, and out of every tool's reach.
+           (setenv "EMCP_SEALED" "org/GTD/archive.org:org/*.org_archive")
+           (setenv "EMCP_SYNCTHING_URL" "http://127.0.0.1:8385")
            (execl "/run/current-system/profile/bin/guix" "guix" "shell"
                   "emacs-no-x" "git" "ripgrep" "nss-certs" "coreutils"
                   "-m" (string-append emacs.d "/manifest.scm")

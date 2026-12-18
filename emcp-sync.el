@@ -18,14 +18,16 @@
 (defvar url-http-response-status)
 (defvar gnutls-verify-error)
 
-(defcustom emcp-sync-syncthing-config nil
-  "Syncthing's config.xml, or nil to look in the usual places."
+(defcustom emcp-sync-syncthing-config (getenv "EMCP_SYNCTHING_CONFIG")
+  "Syncthing's config.xml, or nil to look in the usual places.
+The default comes from the EMCP_SYNCTHING_CONFIG environment variable."
   :type '(choice (const nil) file) :group 'emcp)
 
-(defcustom emcp-sync-syncthing-url nil
+(defcustom emcp-sync-syncthing-url (getenv "EMCP_SYNCTHING_URL")
   "Base URL of Syncthing's GUI/API, e.g. \"http://127.0.0.1:8385\".
 nil means the address in config.xml; set this when Syncthing is started
-with --gui-address, which overrides the file."
+with --gui-address, which overrides the file.  The default comes from
+the EMCP_SYNCTHING_URL environment variable."
   :type '(choice (const nil) string) :group 'emcp)
 
 (defconst emcp-sync--conflict-re
